@@ -19,3 +19,9 @@ def setup() -> None:
 
 
 tracer = trace.get_tracer("assistant")
+
+
+def capture(span: trace.Span, attribute: str, content: str) -> None:
+    """Único caminho para pergunta, mensagens e resposta entrarem num span."""
+    if config.CAPTURE_CONTENT:
+        span.set_attribute(attribute, content)
