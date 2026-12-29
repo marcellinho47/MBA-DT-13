@@ -1,44 +1,53 @@
-"""Cache de respostas: exato (chave pela pergunta) e semântico (pgvector)."""
+"""Cache de respostas: exato (chave pela pergunta) e semântico (pgvector).
+
+Os dois só enxergam o próprio escopo: tudo de que uma resposta reaproveitável depende além da
+pergunta. Resposta sobre a situação de um colaborador não entra aqui (ver main.ask e o ADR 0001).
+"""
 
 import hashlib
 import re
 
 from psycopg.types.json import Jsonb
 
-from . import config, db, telemetry
+from . import config, db, prompt, telemetry
 
 
 def normalize(question: str) -> str:
     return re.sub(r"\s+", " ", question).strip().lower()
 
 
-def exact_key(question: str) -> str:
-    return hashlib.sha256(normalize(question).encode()).hexdigest()
+def scope(tenant_id: str) -> str:
+    """A empresa e o dia (o modelo recebe a data, então "hoje" muda a resposta)."""
+    return f"{tenant_id}:{prompt.now():%Y-%m-%d}"
 
 
-def get_exact(question: str) -> dict | None:
+def exact_key(scope: str, question: str) -> str:
+    return hashlib.sha256(f"{scope}\n{normalize(question)}".encode()).hexdigest()
+
+
+def get_exact(scope: str, question: str) -> dict | None:
     with telemetry.tracer.start_as_current_span("cache.exact") as span, db.connect() as conn:
         row = conn.execute("SELECT response FROM answer_cache WHERE cache_key = %s",
-                           (exact_key(question),)).fetchone()
+                           (exact_key(scope, question),)).fetchone()
         span.set_attribute("app.cache.hit", row is not None)
     return row[0] if row else None
 
 
-def put_exact(question: str, response: dict) -> None:
+def put_exact(scope: str, question: str, response: dict) -> None:
     with db.connect() as conn:
         conn.execute(
             "INSERT INTO answer_cache (cache_key, question, response) VALUES (%s, %s, %s) "
             "ON CONFLICT (cache_key) DO UPDATE SET response = EXCLUDED.response, created_at = NOW()",
-            (exact_key(question), question, Jsonb(response)),
+            (exact_key(scope, question), question, Jsonb(response)),
         )
 
 
-def get_semantic(embedding: list[float]) -> dict | None:
+def get_semantic(scope: str, embedding: list[float]) -> dict | None:
     with telemetry.tracer.start_as_current_span("cache.semantic") as span, db.connect() as conn:
         row = conn.execute(
             "SELECT response, 1 - (embedding <=> %s::vector) AS similarity FROM semantic_cache "
-            "ORDER BY embedding <=> %s::vector LIMIT 1",
-            (db.vector_literal(embedding), db.vector_literal(embedding)),
+            "WHERE scope = %s ORDER BY embedding <=> %s::vector LIMIT 1",
+            (db.vector_literal(embedding), scope, db.vector_literal(embedding)),
         ).fetchone()
         hit = row is not None and row[1] >= config.SEMANTIC_CACHE_THRESHOLD
         span.set_attribute("app.cache.hit", hit)
@@ -47,7 +56,8 @@ def get_semantic(embedding: list[float]) -> dict | None:
     return row[0] if hit else None
 
 
-def put_semantic(question: str, embedding: list[float], response: dict) -> None:
+def put_semantic(scope: str, question: str, embedding: list[float], response: dict) -> None:
     with db.connect() as conn:
-        conn.execute("INSERT INTO semantic_cache (question, embedding, response) VALUES (%s, %s::vector, %s)",
-                     (question, db.vector_literal(embedding), Jsonb(response)))
+        conn.execute("INSERT INTO semantic_cache (scope, question, embedding, response) "
+                     "VALUES (%s, %s, %s::vector, %s)",
+                     (scope, question, db.vector_literal(embedding), Jsonb(response)))

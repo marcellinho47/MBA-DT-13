@@ -58,19 +58,25 @@ def ask(body: AskRequest,
         span.set_attribute("app.employee_id", x_employee_id or "")
         telemetry.capture(span, "app.question", question)
 
-        cached = cache.get_exact(question)
+        # Pergunta pessoal depende do colaborador e do sistema de RH, que muda sem avisar: nunca passa
+        # pelo cache. O mesmo teste decide se os dados do colaborador entram no contexto.
+        personal = hr.is_personal(question)
+        scope = cache.scope(tenant_id)
+        span.set_attribute("app.cacheable", not personal)
+
+        cached = None if personal else cache.get_exact(scope, question)
         if cached is not None:
             span.set_attribute("app.origin", "exact_cache")
             return {**cached, "origin": "exact_cache"}
 
         embedding = llm.embed([question])[0]
-        semantic = cache.get_semantic(embedding)
+        semantic = None if personal else cache.get_semantic(scope, embedding)
         if semantic is not None:
             span.set_attribute("app.origin", "semantic_cache")
             return {**semantic, "origin": "semantic_cache"}
 
         employee = None
-        if x_employee_id and hr.is_personal(question):
+        if x_employee_id and personal:
             employee = hr.get_employee(tenant_id, x_employee_id)
         chunks = retrieval.search(tenant_id, embedding)
         messages = build_messages(tenant_id, question, chunks, employee)
@@ -82,8 +88,9 @@ def ask(body: AskRequest,
                    if doc_id in titles]
         response = {"answer": answer, "sources": sources}
 
-        cache.put_exact(question, response)
-        cache.put_semantic(question, embedding, response)
+        if not personal:
+            cache.put_exact(scope, question, response)
+            cache.put_semantic(scope, question, embedding, response)
 
         span.set_attribute("app.origin", "model")
         telemetry.capture(span, "app.answer", answer)
