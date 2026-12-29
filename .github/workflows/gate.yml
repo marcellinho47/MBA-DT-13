@@ -1,0 +1,38 @@
+name: gate
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Testes da defesa e das regras do gate
+        run: python evals/test_units.py
+      - name: Sobe o ambiente
+        run: |
+          cp .env.example .env
+          docker compose up -d --build --wait
+      - name: Gate
+        run: python evals/gate.py
+      - name: Telemetria em development
+        run: |
+          APP_ENV=development docker compose up -d --wait
+          python evals/suite.py --only inc06
+      - name: Logs
+        if: failure()
+        run: docker compose logs --tail 100 app otel-collector
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: relatorios
+          path: evals/reports/

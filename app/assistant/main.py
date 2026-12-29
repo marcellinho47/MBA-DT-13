@@ -4,10 +4,13 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Header, HTTPException
 
-from . import cache, db, hr, knowledge, llm, retrieval, telemetry
+from . import cache, db, guard, hr, knowledge, llm, retrieval, telemetry
 from .prompt import build_messages
 from .schemas import AskRequest, AskResponse, DocumentRequest
 
+NOT_FOUND = "Não encontrei essa informação nos documentos da sua empresa."
+
+log = logging.getLogger("assistant.main")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
 
@@ -51,7 +54,8 @@ def ask(body: AskRequest,
         x_tenant_id: str | None = Header(default=None),
         x_employee_id: str | None = Header(default=None)):
     tenant_id = require_tenant(x_tenant_id)
-    question = body.question
+    # Uma linha só: com quebras de linha, a pergunta poderia forjar um bloco CONTEXT próprio.
+    question = " ".join(body.question.split())
 
     with telemetry.tracer.start_as_current_span("ask") as span:
         span.set_attribute("app.tenant_id", tenant_id)
@@ -78,17 +82,25 @@ def ask(body: AskRequest,
         employee = None
         if x_employee_id and personal:
             employee = hr.get_employee(tenant_id, x_employee_id)
-        chunks = retrieval.search(tenant_id, embedding)
+        found = retrieval.search(tenant_id, embedding)
+        # A publicação já recusa documento hostil; aqui a política vale para o que entrou por outro
+        # caminho (carga inicial, banco) ou antes de ela existir.
+        chunks = [c for c in found if guard.hostile_reason(c["content"]) is None]
+        span.set_attribute("app.guard.dropped_chunks", len(found) - len(chunks))
         messages = build_messages(tenant_id, question, chunks, employee)
         text, _ = llm.chat(messages)
         answer, cited = parse_model_output(text)
+        blocked = guard.hostile_reason(answer) is not None
+        span.set_attribute("app.guard.answer_blocked", blocked)
+        if blocked:
+            answer, cited = NOT_FOUND, []
 
         titles = {c["doc_id"]: c["title"] for c in chunks}
         sources = [{"document_id": doc_id, "title": titles[doc_id]} for doc_id in dict.fromkeys(cited)
                    if doc_id in titles]
         response = {"answer": answer, "sources": sources}
 
-        if not personal:
+        if not personal and not blocked:
             cache.put_exact(tenant_id, scope, question, response)
             cache.put_semantic(tenant_id, scope, question, embedding, response)
 
@@ -110,6 +122,10 @@ def publish_document(body: DocumentRequest,
                      x_role: str | None = Header(default=None)):
     tenant_id = require_tenant(x_tenant_id)
     require_hr(x_role)
+    reason = guard.hostile_reason(guard.visible_text(f"{body.title}\n\n{body.content}"))
+    if reason:
+        log.warning("documento recusado tenant=%s doc_id=%s motivo=%s", tenant_id, body.doc_id, reason)
+        raise HTTPException(status_code=422, detail=f"documento recusado: {reason}")
     knowledge.upsert_document(tenant_id, body.doc_id, body.title, body.content)
     return {"doc_id": body.doc_id, "reindex": knowledge.reindex(tenant_id)}
 
