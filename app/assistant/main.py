@@ -89,8 +89,8 @@ def ask(body: AskRequest,
         response = {"answer": answer, "sources": sources}
 
         if not personal:
-            cache.put_exact(scope, question, response)
-            cache.put_semantic(scope, question, embedding, response)
+            cache.put_exact(tenant_id, scope, question, response)
+            cache.put_semantic(tenant_id, scope, question, embedding, response)
 
         span.set_attribute("app.origin", "model")
         telemetry.capture(span, "app.answer", answer)
