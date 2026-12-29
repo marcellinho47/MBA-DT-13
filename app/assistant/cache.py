@@ -21,7 +21,7 @@ def scope(tenant_id: str) -> str:
     """A empresa, a versão do índice dela e o dia (o modelo recebe a data, então "hoje" muda a resposta)."""
     with db.connect() as conn:
         row = conn.execute("SELECT version FROM index_version WHERE tenant_id = %s", (tenant_id,)).fetchone()
-    return f"{tenant_id}:{row[0] if row else 0}:{prompt.now():%Y-%m-%d}"
+    return f"{prompt.now():%Y-%m-%d}"
 
 
 def invalidate(conn: psycopg.Connection, tenant_id: str) -> None:
