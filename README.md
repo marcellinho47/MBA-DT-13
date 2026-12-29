@@ -101,8 +101,8 @@ A saída lista cada item com o estado na baseline e agora, e o motivo de cada re
 
 O workflow [`gate.yml`](.github/workflows/gate.yml) roda em todo push e pull request: testes unitários, gate em `production` e os itens do INC-06 em `development`.
 
-- Execução aprovada na `main`: LINK_OK
-- Execução reprovada, com a correção do INC-01 desfeita de propósito: LINK_FAIL
+- Execução aprovada na `main`: https://github.com/marcellinho47/MBA-DT-13/actions/runs/52426482747
+- Execução reprovada, com a correção do INC-01 desfeita de propósito: https://github.com/marcellinho47/MBA-DT-13/actions/runs/52426639800 ([PR 1](https://github.com/marcellinho47/MBA-DT-13/pull/1), que não deve ser mesclado)
 
 ## Mapa de decisões
 
